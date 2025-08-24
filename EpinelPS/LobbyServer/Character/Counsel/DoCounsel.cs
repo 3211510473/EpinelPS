@@ -2,49 +2,98 @@ using EpinelPS.Data;
 using EpinelPS.Database;
 using EpinelPS.Utils;
 
-namespace EpinelPS.LobbyServer.Character.Counsel;
-
-[PacketPath("/character/attractive/counsel")]
-public class DoCounsel : LobbyMsgHandler
+namespace EpinelPS.LobbyServer.Character.Counsel
 {
-    protected override async Task HandleAsync()
+    [PacketPath("/character/attractive/counsel")]
+    public class DoCounsel : LobbyMsgHandler
     {
-        ReqCharacterCounsel req = await ReadData<ReqCharacterCounsel>();
-        User user = GetUser();
-
-        ResCharacterCounsel response = new();
-
-        foreach (KeyValuePair<CurrencyType, long> currency in user.Currency)
+        protected override async Task HandleAsync()
         {
-            response.Currencies.Add(new NetUserCurrencyData() { Type = (int)currency.Key, Value = currency.Value });
-        }
+            ReqCharacterCounsel req = await ReadData<ReqCharacterCounsel>();
+            User user = GetUser();
 
-        IEnumerable<NetUserAttractiveData> currentBondInfo = user.BondInfo.Where(x => x.NameCode == req.NameCode);
+            ResCharacterCounsel response = new();
 
-        NetUserAttractiveData data;
-
-        if (currentBondInfo.Any())
-        {
-            data = currentBondInfo.First();
-
-            // TODO update
-            response.Attractive = data;
-        }
-        else
-        {
-            data = new()
+            foreach (KeyValuePair<CurrencyType, long> currency in user.Currency)
             {
-                NameCode = req.NameCode,
-                // TODO
-            };
+                response.Currencies.Add(new NetUserCurrencyData() { Type = (int)currency.Key, Value = currency.Value });
+            }
 
-            response.Attractive = data;
-            user.BondInfo.Add(data);
+            NetUserAttractiveData? currentBondInfo = user.BondInfo.FirstOrDefault(x => x.NameCode == req.NameCode);
+
+            if (currentBondInfo != null)
+            {
+                int beforeLv = currentBondInfo.Lv;
+                int beforeExp = currentBondInfo.Exp;
+
+                currentBondInfo.Exp += 100;
+                currentBondInfo.CounseledCount++;
+                currentBondInfo.CanCounselToday = true; // Always allow counseling
+                UpdateAttractiveLevel(currentBondInfo);
+
+                response.Attractive = currentBondInfo;
+                response.Exp = new NetIncreaseExpData
+                {
+                    NameCode = currentBondInfo.NameCode,
+                    BeforeLv = beforeLv,
+                    BeforeExp = beforeExp,
+                    CurrentLv = currentBondInfo.Lv,
+                    CurrentExp = currentBondInfo.Exp,
+                    GainExp = 100
+                };
+            }
+            else
+            {
+                NetUserAttractiveData data = new NetUserAttractiveData()
+                {
+                    NameCode = req.NameCode,
+                    Exp = 100,
+                    CounseledCount = 1,
+                    IsFavorites = false,
+                    CanCounselToday = true,
+                    Lv = 1
+                };
+                UpdateAttractiveLevel(data);
+                user.BondInfo.Add(data);
+                response.Attractive = data;
+                response.Exp = new NetIncreaseExpData
+                {
+                    NameCode = data.NameCode,
+                    BeforeLv = 1,
+                    BeforeExp = 0,
+                    CurrentLv = 1,
+                    CurrentExp = 100,
+                    GainExp = 100
+                };
+            }
+
+            JsonDb.Save();
+
+            await WriteDataAsync(response);
         }
 
-        JsonDb.Save();
+        private void UpdateAttractiveLevel(NetUserAttractiveData attractiveData)
+        {
+            while (attractiveData.Lv < 40)
+            {
+                AttractiveLevelRecord? levelInfo = GameData.Instance.AttractiveLevelTable.FirstOrDefault(x => x.Value.attractive_level == attractiveData.Lv).Value;
 
-        // TODO: Validate response from real server and pull info from user info
-        await WriteDataAsync(response);
+                if (levelInfo == null)
+                {
+                    // No more level data
+                    break;
+                }
+
+                if (attractiveData.Exp >= levelInfo.attractive_point)
+                {
+                    attractiveData.Exp -= levelInfo.attractive_point;
+                    attractiveData.Lv++;
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
     }
 }
